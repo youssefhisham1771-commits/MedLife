@@ -1453,7 +1453,7 @@ class _BannersAdminPageState extends State<BannersAdminPage> {
     var saving = false;
     final saved = await showDialog<bool>(
       context: context,
-      barrierDismissible: !saving,
+      barrierDismissible: false,
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
           title: Text(document == null ? 'Add storefront banner' : 'Edit banner image'),
@@ -1471,6 +1471,7 @@ class _BannersAdminPageState extends State<BannersAdminPage> {
                 TextField(
                   controller: controller,
                   keyboardType: TextInputType.url,
+                  onChanged: (_) => setDialogState(() {}),
                   decoration: const InputDecoration(
                     labelText: 'Banner image URL',
                     hintText: 'https://…',
