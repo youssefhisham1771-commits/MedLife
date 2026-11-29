@@ -2701,7 +2701,7 @@ class _SettingsAdminPageState extends State<SettingsAdminPage> {
                       tooltip: configured ? 'Edit fee' : 'Set fee',
                       onPressed: () => _editDeliveryFee(
                         initialGovernorate: name,
-                        initialFee: configured ? (fee as num).toDouble() : null,
+                        initialFee: fee is num ? fee.toDouble() : null,
                       ),
                       icon: const Icon(Icons.edit_outlined),
                     ),
