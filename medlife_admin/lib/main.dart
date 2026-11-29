@@ -1,20 +1,45 @@
+import 'dart:convert';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:cloud_functions/cloud_functions.dart';
-import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'firebase_options.dart';
 import 'admin_pages.dart';
+import 'admin_access_policy.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
 
-  // Opt in to local Firebase emulators for safe development/testing.
-  // Production remains the default unless USE_FIREBASE_EMULATORS=true.
+  // The emulator suite is started with --project demo-medlife. The Firebase
+  // app must use that same project ID or callable Functions / Firestore will
+  // target a different project namespace than the running emulators.
   const useFirebaseEmulators =
       bool.fromEnvironment('USE_FIREBASE_EMULATORS');
+  final configuredOptions = DefaultFirebaseOptions.currentPlatform;
+  final firebaseOptions = useFirebaseEmulators
+      ? FirebaseOptions(
+          apiKey: configuredOptions.apiKey,
+          appId: configuredOptions.appId,
+          messagingSenderId: configuredOptions.messagingSenderId,
+          projectId: 'demo-medlife',
+          authDomain: configuredOptions.authDomain,
+          databaseURL: configuredOptions.databaseURL,
+          storageBucket: configuredOptions.storageBucket,
+          measurementId: configuredOptions.measurementId,
+          trackingId: configuredOptions.trackingId,
+          deepLinkURLScheme: configuredOptions.deepLinkURLScheme,
+          androidClientId: configuredOptions.androidClientId,
+          iosClientId: configuredOptions.iosClientId,
+          iosBundleId: configuredOptions.iosBundleId,
+          appGroupId: configuredOptions.appGroupId,
+        )
+      : configuredOptions;
+
+  await Firebase.initializeApp(options: firebaseOptions);
+
+  // Production project configuration remains unchanged when emulator mode is off.
   if (useFirebaseEmulators) {
     FirebaseAuth.instance.useAuthEmulator('127.0.0.1', 9099);
     FirebaseFirestore.instance.useFirestoreEmulator('127.0.0.1', 8080);
@@ -77,19 +102,34 @@ class AuthGate extends StatelessWidget {
       final user = auth.data;
       if (user == null) return const AdminLoginPage();
 
-      return FutureBuilder<IdTokenResult>(
-        future: user.getIdTokenResult(true),
+      return FutureBuilder<String?>(
+        // Windows Firebase Auth currently can fail while force-refreshing
+        // getIdTokenResult against the Auth Emulator. Use the freshly issued
+        // sign-in token and decode its claims for UI gating; Firestore and
+        // callable Functions still enforce authorization server-side.
+        future: user.getIdToken(),
         builder: (context, tokenSnapshot) {
           if (tokenSnapshot.connectionState == ConnectionState.waiting) {
             return const _Loading();
           }
           if (tokenSnapshot.hasError || !tokenSnapshot.hasData) {
-            return const _AccessDenied(
-              message: 'Unable to verify this account permissions. Please sign in again.',
+            final error = tokenSnapshot.error;
+            final diagnostic = error == null
+                ? 'No token was returned.'
+                : error.toString();
+            return _AccessDenied(
+              message: 'Unable to read this account token. Please sign in again.\\n\\nDiagnostic: $diagnostic',
             );
           }
 
-          final claims = tokenSnapshot.data!.claims ?? const <String, dynamic>{};
+          Map<String, dynamic> claims;
+          try {
+            claims = _decodeIdTokenClaims(tokenSnapshot.data!);
+          } catch (error) {
+            return _AccessDenied(
+              message: 'Unable to read account permissions from the sign-in token.\\n\\nDiagnostic: $error',
+            );
+          }
           final isSuperAdmin = claims['medlifeSuperAdmin'] == true;
           final isActiveStaff = claims['medlifeRole'] == 'staff' &&
               claims['medlifeStaffActive'] == true;
@@ -113,6 +153,19 @@ class AuthGate extends StatelessWidget {
       );
     },
   );
+}
+
+Map<String, dynamic> _decodeIdTokenClaims(String token) {
+  final parts = token.split('.');
+  if (parts.length != 3) {
+    throw const FormatException('The ID token is not a three-part JWT.');
+  }
+  final payloadBytes = base64Url.decode(base64Url.normalize(parts[1]));
+  final decoded = jsonDecode(utf8.decode(payloadBytes));
+  if (decoded is! Map<String, dynamic>) {
+    throw const FormatException('The ID token payload is not a JSON object.');
+  }
+  return decoded;
 }
 
 class _AccessDenied extends StatelessWidget {
@@ -250,26 +303,12 @@ class AdminShell extends StatefulWidget {
 class _AdminShellState extends State<AdminShell> {
   int selected = 0;
 
-  static const _requiredPermission = <int, String>{
-    0: 'dashboard.view',
-    1: 'orders.view',
-    2: 'products.view',
-    3: 'inventory.view',
-    4: 'customers.view',
-    5: 'categories.manage',
-    6: 'marketing.manage',
-    7: 'reports_finance.view',
-    8: 'reports_finance.view',
-    9: 'staff.manage',
-    10: 'notifications.manage',
-    12: 'settings.manage',
-    13: 'activity_log.view',
-    14: 'backup.manage',
-  };
-
   List<int> get _visibleSections => List<int>.generate(_nav.length, (i) => i)
-      .where((i) => widget.isSuperAdmin ||
-          widget.permissions.contains(_requiredPermission[i]))
+      .where((i) => canAccessAdminSection(
+            sectionIndex: i,
+            isSuperAdmin: widget.isSuperAdmin,
+            permissions: widget.permissions,
+          ))
       .toList();
 
   @override
@@ -294,7 +333,11 @@ class _AdminShellState extends State<AdminShell> {
                         isSuperAdmin: widget.isSuperAdmin,
                         permissions: widget.permissions,
                       )
-                    : AdminModulePage(index: activeSection),
+                    : AdminModulePage(
+                        index: activeSection,
+                        isSuperAdmin: widget.isSuperAdmin,
+                        permissions: widget.permissions,
+                      ),
           ),
         ])),
       ]),
@@ -527,7 +570,10 @@ class _RecentOrdersCard extends StatelessWidget {
     StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
       stream: FirebaseFirestore.instance.collection('orders').orderBy('orderedAt', descending: true).limit(5).snapshots(),
       builder: (context, snapshot) {
-        if (snapshot.hasError) return const Text('Unable to load orders. Check Firestore access and the createdAt field.');
+        if (snapshot.hasError) {
+          debugPrint('RECENT ORDERS FIRESTORE ERROR: ${snapshot.error}');
+          return Text('Unable to load orders: ${snapshot.error}');
+        }
         if (!snapshot.hasData) return const LinearProgressIndicator();
         if (snapshot.data!.docs.isEmpty) return const Text('No orders found.');
         return Column(children: snapshot.data!.docs.map((doc) {
