@@ -637,7 +637,7 @@ class _SalesCard extends StatelessWidget {
                         final value = totals[index];
                         final barHeight = maximum <= 0
                             ? 4.0
-                            : (value / maximum * 104).clamp(4.0, 104.0);
+                            : (value / maximum * 104).clamp(4.0, 104.0).toDouble();
                         return Expanded(
                           child: Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 5),
