@@ -6,14 +6,9 @@
 const Map<int, List<String>> adminSectionRequiredPermissions = {
   0: ['dashboard.view'],
   1: ['orders.view'],
-  // The product module exposes create, edit, and delete actions. Keep the
-  // whole module hidden unless every exposed action is authorized.
-  2: [
-    'products.view',
-    'products.create',
-    'products.update',
-    'products.delete',
-  ],
+  // Viewing the catalog is independent from create, edit, and delete.
+  // The page gates each write control with its matching permission.
+  2: ['products.view'],
   3: ['inventory.view'],
   // Customer history reads both customer profiles and their orders.
   4: ['customers.view', 'orders.view'],
