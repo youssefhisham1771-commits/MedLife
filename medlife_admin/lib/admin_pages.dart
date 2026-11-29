@@ -40,7 +40,7 @@ class AdminModulePage extends StatelessWidget {
   Widget build(BuildContext context) {
     switch (index) {
       case 1:
-        return OrdersManagementPage(canUpdate: can('orders.update'));
+        return OrdersManagementPage(canUpdate: can('orders.update'), canCreate: isSuperAdmin);
       case 2:
         return ProductsAdminPage(
           canCreate: can('products.create'),
