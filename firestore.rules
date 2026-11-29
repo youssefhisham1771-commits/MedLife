@@ -144,39 +144,21 @@ service cloud.firestore {
           && resource.data.userId == request.auth.uid
         );
 
-      allow create: if (
-          signedIn()
-          && request.resource.data.userId == request.auth.uid
-          && request.resource.data.status == 'pending'
-          && request.resource.data.total is number
-        ) || (
-          isSuperAdmin()
-          && request.resource.data.status == 'pending'
-          && request.resource.data.total is number
-          && request.resource.data.userId is string
-          && request.resource.data.name is string
-          && request.resource.data.phone is string
-          && request.resource.data.items is list
-          && request.resource.data.orderedAt == request.time
-        );
+      // Customer orders must be created by createCustomerOrder callable,
+      // which validates product prices, promo, delivery fee and stock.
+      // Super Admin retains the existing manual pending-order workflow.
+      allow create: if isSuperAdmin()
+        && request.resource.data.status == 'pending'
+        && request.resource.data.total is number
+        && request.resource.data.userId is string
+        && request.resource.data.name is string
+        && request.resource.data.phone is string
+        && request.resource.data.items is list
+        && request.resource.data.orderedAt == request.time;
 
-      allow update: if hasPermission('orders.update')
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'status', 'deliveredAt', 'updatedAt'
-        ])
-        && request.resource.data.status in [
-          'pending', 'processing', 'shipped', 'delivered', 'cancelled'
-        ]
-        && (
-          !('deliveredAt' in request.resource.data)
-          || request.resource.data.deliveredAt is timestamp
-        )
-        && (
-          !('updatedAt' in request.resource.data)
-          || request.resource.data.updatedAt is timestamp
-        );
-
-      allow update: if isAdmin();
+      // Fulfillment status changes go through setMedLifeOrderStatus so
+      // status and stock adjustments are atomic and cannot be bypassed.
+      allow update: if false;
 
       allow delete: if isAdmin();
     }
