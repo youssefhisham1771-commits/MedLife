@@ -149,7 +149,7 @@ class _OrdersAdminPageState extends State<OrdersAdminPage> {
               Row(children: [
                 Expanded(child: Text((d['orderNumber'] ?? '#${doc.id}').toString(), style: const TextStyle(fontWeight: FontWeight.w800))),
                 _StatusPill(status: (d['status'] ?? 'pending').toString()),
-                PopupMenuButton<String>(tooltip: 'Update status', onSelected: (v) async { try { await doc.reference.update({'status': v}); if (context.mounted) _message(context, 'Order status updated.'); } catch (e) { if (context.mounted) _message(context, 'Update failed: $e'); } }, itemBuilder: (_) => statuses.map((s) => PopupMenuItem(value: s, child: Text('Set ${s.toUpperCase()}'))).toList()),
+                PopupMenuButton<String>(tooltip: 'Update status', onSelected: (v) async { try { await FirebaseFunctions.instance.httpsCallable('setMedLifeOrderStatus').call({'orderId': doc.id, 'status': v}); if (context.mounted) _message(context, 'Order status updated.'); } catch (e) { if (context.mounted) _message(context, 'Update failed: $e'); } }, itemBuilder: (_) => statuses.map((s) => PopupMenuItem(value: s, child: Text('Set ${s.toUpperCase()}'))).toList()),
               ]),
               const SizedBox(height: 6),
               Text('${d['name'] ?? 'Unknown customer'} • ${d['phone'] ?? 'No phone'}'),
