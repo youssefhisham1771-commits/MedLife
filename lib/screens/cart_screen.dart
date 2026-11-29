@@ -34,6 +34,7 @@ class _CartScreenState extends State<CartScreen> {
 
   double discount = 0;
   double percent = 0;
+  String appliedPromoCode = '';
 
 
 Future<void> loadCart() async {
@@ -82,6 +83,7 @@ Future<void> applyPromo() async {
   }
 
   percent = value;
+  appliedPromoCode = code;
 
   setState(() {
     discount = getTotalBeforeDiscount() * (percent / 100);
@@ -392,6 +394,7 @@ CartHeader(
     cart: cart,
     total: total(),
     discount: discount,
+    promoCode: appliedPromoCode,
     onOrderPlaced: () {
       setState(() {
         cart.clear();
