@@ -41,19 +41,17 @@ void main() {
       ), isTrue);
     });
 
-    test('write-enabled modules are hidden unless all exposed actions are allowed', () {
+    test('products can be viewed independently from write permissions', () {
       expect(canAccessAdminSection(
         sectionIndex: 2,
         isSuperAdmin: false,
-        permissions: {'products.view', 'products.create'},
-      ), isFalse);
-      expect(canAccessAdminSection(
-        sectionIndex: 2,
-        isSuperAdmin: false,
-        permissions: {
-          'products.view', 'products.create', 'products.update', 'products.delete'
-        },
+        permissions: {'products.view'},
       ), isTrue);
+      expect(canAccessAdminSection(
+        sectionIndex: 2,
+        isSuperAdmin: false,
+        permissions: {'products.create', 'products.update', 'products.delete'},
+      ), isFalse);
     });
 
     test('staff-only modules stay hidden and super admin can access all modules', () {

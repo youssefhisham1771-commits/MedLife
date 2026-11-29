@@ -2,11 +2,15 @@ name: MedLife Admin Validation
 
 on:
   pull_request:
-    branches: [main, security/firestore-role-permissions]
+    branches:
+      - main
+      - security/firestore-role-permissions
+      - fix/admin-emulator-diagnostics
   push:
     branches:
       - security/firestore-role-permissions
       - fix/admin-emulator-diagnostics
+      - fix/server-validated-checkout
 
 permissions:
   contents: read
