@@ -386,3 +386,218 @@ exports.sendMedLifeNotification = onCall({ timeoutSeconds: 120 }, async (request
     throw new HttpsError("internal", "Unable to send the notification broadcast.");
   }
 });
+
+
+// ============================================================
+// Customer checkout: authoritative server-side pricing and order creation.
+// Products are stored in the existing uppercase Products collection.
+// Stock is intentionally NOT decremented here; it is reserved atomically
+// when an authorized admin moves the order to processing.
+// ============================================================
+
+exports.createCustomerOrder = onCall(async (request) => {
+  if (!request.auth) {
+    throw new HttpsError("unauthenticated", "Sign in before placing an order.");
+  }
+
+  const uid = request.auth.uid;
+  const input = request.data || {};
+  const name = typeof input.name === "string" ? input.name.trim() : "";
+  const phone = typeof input.phone === "string" ? input.phone.trim() : "";
+  const addressTitle = typeof input.addressTitle === "string" ? input.addressTitle.trim() : "";
+  const governorate = typeof input.governorate === "string" ? input.governorate.trim() : "";
+  const address = typeof input.address === "string" ? input.address.trim() : "";
+  const promoCode = typeof input.promoCode === "string" ? input.promoCode.trim() : "";
+  const rawItems = input.items;
+
+  if (!name || name.length > 120 || !phone || phone.length > 40 ||
+      !addressTitle || addressTitle.length > 100 || !governorate ||
+      governorate.length > 100 || !address || address.length > 500) {
+    throw new HttpsError("invalid-argument", "Please provide valid contact and delivery details.");
+  }
+  if (!Array.isArray(rawItems) || rawItems.length < 1 || rawItems.length > 50) {
+    throw new HttpsError("invalid-argument", "The cart is empty or contains too many items.");
+  }
+
+  const parsedItems = [];
+  for (const item of rawItems) {
+    const productId = typeof item?.productId === "string" ? item.productId.trim() : "";
+    const size = typeof item?.size === "string" ? item.size.trim() : "";
+    const quantity = item?.quantity;
+    if (!productId || productId.length > 150 || !size || size.length > 20 ||
+        !Number.isInteger(quantity) || quantity < 1 || quantity > 20) {
+      throw new HttpsError("invalid-argument", "A cart item is invalid. Remove and re-add older cart items.");
+    }
+    parsedItems.push({ productId, size, quantity });
+  }
+
+  const db = admin.firestore();
+  const productRefs = [...new Set(parsedItems.map((item) => item.productId))]
+    .map((id) => db.collection("Products").doc(id));
+  const productSnapshots = await db.getAll(...productRefs);
+  const products = new Map(productSnapshots.map((snap) => [snap.id, snap]));
+  let subtotal = 0;
+  const orderItems = [];
+
+  for (const item of parsedItems) {
+    const product = products.get(item.productId);
+    if (!product || !product.exists) {
+      throw new HttpsError("failed-precondition", "A product in your cart is no longer available.");
+    }
+    const data = product.data() || {};
+    const price = data.price;
+    const sizes = Array.isArray(data.sizes) ? data.sizes : [];
+    const stockBySize = data.stockBySize && typeof data.stockBySize === "object"
+      ? data.stockBySize : null;
+    if (typeof price !== "number" || !Number.isFinite(price) || price < 0 ||
+        !sizes.includes(item.size) || !stockBySize ||
+        typeof stockBySize[item.size] !== "number" ||
+        !Number.isInteger(stockBySize[item.size]) || stockBySize[item.size] < item.quantity) {
+      throw new HttpsError("failed-precondition", "A selected size is unavailable or has insufficient stock.");
+    }
+    subtotal += price * item.quantity;
+    orderItems.push({
+      productId: product.id,
+      name: typeof data.name === "string" ? data.name : "Product",
+      price,
+      quantity: item.quantity,
+      image: typeof data.image === "string" ? data.image : "",
+      size: item.size,
+    });
+  }
+
+  let discount = 0;
+  if (promoCode) {
+    if (promoCode.length > 80) {
+      throw new HttpsError("invalid-argument", "Promo code is invalid.");
+    }
+    const promoSnap = await db.collection("promoCodes").doc(promoCode).get();
+    const percent = promoSnap.exists ? promoSnap.data()?.discount : null;
+    if (typeof percent !== "number" || !Number.isFinite(percent) || percent < 0 || percent > 100) {
+      throw new HttpsError("failed-precondition", "Promo code is invalid.");
+    }
+    discount = Math.min(subtotal, subtotal * percent / 100);
+  }
+
+  const feeSnap = await db.collection("deliveryFees").doc(governorate).get();
+  const fee = feeSnap.exists ? feeSnap.data()?.fee : 0;
+  if (typeof fee !== "number" || !Number.isFinite(fee) || fee < 0) {
+    throw new HttpsError("failed-precondition", "Delivery fee is not configured correctly.");
+  }
+
+  const total = Math.max(0, subtotal - discount) + fee;
+  const orderRef = db.collection("orders").doc();
+  await orderRef.create({
+    userId: uid,
+    name,
+    phone,
+    addressTitle,
+    governorate,
+    address,
+    items: orderItems,
+    subtotal,
+    shipping: fee,
+    discount,
+    promoCode: promoCode || null,
+    total,
+    status: "pending",
+    stockDeducted: false,
+    orderedAt: FieldValue.serverTimestamp(),
+    deliveredAt: null,
+    orderNumber: "#ORD-" + Date.now(),
+  });
+
+  return { success: true, orderId: orderRef.id, subtotal, shipping: fee, discount, total };
+});
+
+// ============================================================
+// Order fulfillment status + stock adjustment in one transaction.
+// Stock is deducted on first transition to processing and restored
+// if a stock-deducted order is cancelled.
+// ============================================================
+
+exports.setMedLifeOrderStatus = onCall(async (request) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Authentication is required.");
+  const claims = request.auth.token || {};
+  const uid = request.auth.uid;
+  const targetStatus = request.data?.status;
+  const orderId = request.data?.orderId;
+  const validStatuses = ["pending", "processing", "shipped", "delivered", "cancelled"];
+  if (typeof orderId !== "string" || !orderId.trim() || !validStatuses.includes(targetStatus)) {
+    throw new HttpsError("invalid-argument", "Order ID or status is invalid.");
+  }
+
+  const db = admin.firestore();
+  const userRef = db.collection("users").doc(uid);
+  const orderRef = db.collection("orders").doc(orderId);
+  const allowedStaff = claims.medlifeRole === "staff" &&
+    claims.medlifeStaffActive === true &&
+    Array.isArray(claims.medlifePermissions) &&
+    claims.medlifePermissions.includes("orders.update");
+
+  await db.runTransaction(async (transaction) => {
+    const [userSnap, orderSnap] = await Promise.all([
+      transaction.get(userRef),
+      transaction.get(orderRef),
+    ]);
+    const legacyAdmin = userSnap.exists && userSnap.data()?.role === "admin";
+    if (claims.medlifeSuperAdmin !== true && !allowedStaff && !legacyAdmin) {
+      throw new HttpsError("permission-denied", "You are not allowed to update orders.");
+    }
+    if (!orderSnap.exists) throw new HttpsError("not-found", "Order not found.");
+
+    const order = orderSnap.data() || {};
+    const oldStatus = order.status || "pending";
+    const stockDeducted = order.stockDeducted === true;
+    if (oldStatus === targetStatus) return;
+    if (oldStatus === "delivered" || oldStatus === "cancelled") {
+      throw new HttpsError("failed-precondition", "This order is already closed.");
+    }
+
+    const items = Array.isArray(order.items) ? order.items : [];
+    const adjustStock = (targetStatus === "processing" && !stockDeducted) ||
+      (targetStatus === "cancelled" && stockDeducted);
+    const productRefs = adjustStock
+      ? [...new Set(items.map((item) => item?.productId).filter((id) => typeof id === "string"))]
+        .map((id) => db.collection("Products").doc(id))
+      : [];
+    const productSnaps = productRefs.length ? await Promise.all(productRefs.map((ref) => transaction.get(ref))) : [];
+    const productMap = new Map(productSnaps.map((snap) => [snap.id, snap]));
+
+    if (adjustStock) {
+      if (productMap.size !== new Set(items.map((item) => item?.productId)).size) {
+        throw new HttpsError("failed-precondition", "Some order products cannot be found.");
+      }
+      const deltas = new Map();
+      for (const item of items) {
+        const key = item.productId + "::" + item.size;
+        deltas.set(key, (deltas.get(key) || 0) + item.quantity * (targetStatus === "processing" ? -1 : 1));
+      }
+      for (const [key, delta] of deltas) {
+        const [productId, size] = key.split("::");
+        const snap = productMap.get(productId);
+        const data = snap.data() || {};
+        const stock = data.stockBySize || {};
+        const current = stock[size];
+        if (!Number.isInteger(current) || current + delta < 0) {
+          throw new HttpsError("failed-precondition", "Insufficient stock to process this order.");
+        }
+        transaction.update(snap.ref, {
+          ["stockBySize." + size]: current + delta,
+          inventoryUpdatedAt: FieldValue.serverTimestamp(),
+        });
+      }
+    }
+
+    const orderUpdate = {
+      status: targetStatus,
+      updatedAt: FieldValue.serverTimestamp(),
+    };
+    if (targetStatus === "processing") orderUpdate.stockDeducted = true;
+    if (targetStatus === "cancelled") orderUpdate.stockDeducted = false;
+    if (targetStatus === "delivered") orderUpdate.deliveredAt = FieldValue.serverTimestamp();
+    transaction.update(orderRef, orderUpdate);
+  });
+
+  return { success: true, orderId, status: targetStatus };
+});
