@@ -107,8 +107,12 @@ class AuthGate extends StatelessWidget {
             return const _Loading();
           }
           if (tokenSnapshot.hasError || !tokenSnapshot.hasData) {
-            return const _AccessDenied(
-              message: 'Unable to verify this account permissions. Please sign in again.',
+            final error = tokenSnapshot.error;
+            final diagnostic = error == null
+                ? 'No token result was returned.'
+                : error.toString();
+            return _AccessDenied(
+              message: 'Unable to verify this account permissions. Please sign in again.\\n\\nDiagnostic: $diagnostic',
             );
           }
 
