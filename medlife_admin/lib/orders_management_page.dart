@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -80,13 +81,24 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
     if (result == true && mounted) notifyUser('Order created successfully.');
   }
 
+  List<String> nextStatusesFor(String current) => switch (current) {
+    'pending' => const ['processing', 'cancelled'],
+    'processing' => const ['shipped', 'delivered', 'cancelled'],
+    'shipped' => const ['delivered', 'cancelled'],
+    _ => const <String>[],
+  };
+
   Future<void> changeStatus(
     QueryDocumentSnapshot<Map<String, dynamic>> order,
     String next,
   ) async {
     if (!widget.canUpdate) return;
     final current = (order.data()['status'] ?? 'pending').toString().toLowerCase();
-    if (current == next) return;
+    if (!nextStatusesFor(current).contains(next)) {
+      notifyUser('This order cannot move from ' + current.toUpperCase() +
+          ' to ' + next.toUpperCase() + '.');
+      return;
+    }
 
     final confirmed = await showDialog<bool>(
       context: context,
@@ -111,13 +123,13 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
     if (confirmed != true || !mounted) return;
 
     try {
-      final updates = <String, dynamic>{'status': next};
-      // deliveredAt is an existing field in the current order schema.
-      if (next == 'delivered') {
-        updates['deliveredAt'] = FieldValue.serverTimestamp();
-      }
-      await order.reference.update(updates);
+      await FirebaseFunctions.instance
+          .httpsCallable('setMedLifeOrderStatus')
+          .call({'orderId': order.id, 'status': next});
       notifyUser('Order status updated.');
+    } on FirebaseFunctionsException catch (error) {
+      notifyUser('Could not update order (' + error.code + '): ' +
+          (error.message ?? 'Unknown error'));
     } catch (error) {
       notifyUser('Could not update order: ' + error.toString());
     }
@@ -350,14 +362,13 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
                                         Expanded(child: Text(number,
                                           style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800))),
                                         statusPill(status),
-                                        if (widget.canUpdate)
+                                        if (widget.canUpdate && nextStatusesFor(status).isNotEmpty)
                                           PopupMenuButton<String>(
                                             tooltip: 'Change status',
                                             onSelected: (value) => changeStatus(order, value),
-                                            itemBuilder: (_) => statuses.map((value) =>
+                                            itemBuilder: (_) => nextStatusesFor(status).map((value) =>
                                               PopupMenuItem<String>(
                                                 value: value,
-                                                enabled: value != status,
                                                 child: Text('Set ' + value.toUpperCase()),
                                               )).toList(),
                                           ),
