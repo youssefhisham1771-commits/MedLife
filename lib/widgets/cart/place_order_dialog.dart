@@ -11,6 +11,7 @@ class PlaceOrderDialog extends StatefulWidget {
   final List<Map<String, dynamic>> cart;
   final double total;
   final double discount;
+  final String promoCode;
   final VoidCallback onOrderPlaced;
 
   const PlaceOrderDialog({
@@ -18,6 +19,7 @@ class PlaceOrderDialog extends StatefulWidget {
     required this.cart,
     required this.total,
     required this.discount,
+    required this.promoCode,
     required this.onOrderPlaced,
   });
 
@@ -264,9 +266,7 @@ class _PlaceOrderDialogState extends State<PlaceOrderDialog> {
         address:
             selectedAddress!['address'].toString(),
         cart: widget.cart,
-        total: widget.total + shipping,
-        shipping: shipping,
-        discount: widget.discount,
+        promoCode: widget.promoCode,
       );
 
       if (!mounted) return;
