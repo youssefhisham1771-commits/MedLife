@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -100,8 +102,12 @@ class AuthGate extends StatelessWidget {
       final user = auth.data;
       if (user == null) return const AdminLoginPage();
 
-      return FutureBuilder<IdTokenResult>(
-        future: user.getIdTokenResult(true),
+      return FutureBuilder<String?>(
+        // Windows Firebase Auth currently can fail while force-refreshing
+        // getIdTokenResult against the Auth Emulator. Use the freshly issued
+        // sign-in token and decode its claims for UI gating; Firestore and
+        // callable Functions still enforce authorization server-side.
+        future: user.getIdToken(),
         builder: (context, tokenSnapshot) {
           if (tokenSnapshot.connectionState == ConnectionState.waiting) {
             return const _Loading();
@@ -109,14 +115,21 @@ class AuthGate extends StatelessWidget {
           if (tokenSnapshot.hasError || !tokenSnapshot.hasData) {
             final error = tokenSnapshot.error;
             final diagnostic = error == null
-                ? 'No token result was returned.'
+                ? 'No token was returned.'
                 : error.toString();
             return _AccessDenied(
-              message: 'Unable to verify this account permissions. Please sign in again.\\n\\nDiagnostic: $diagnostic',
+              message: 'Unable to read this account token. Please sign in again.\\n\\nDiagnostic: $diagnostic',
             );
           }
 
-          final claims = tokenSnapshot.data!.claims ?? const <String, dynamic>{};
+          Map<String, dynamic> claims;
+          try {
+            claims = _decodeIdTokenClaims(tokenSnapshot.data!);
+          } catch (error) {
+            return _AccessDenied(
+              message: 'Unable to read account permissions from the sign-in token.\\n\\nDiagnostic: $error',
+            );
+          }
           final isSuperAdmin = claims['medlifeSuperAdmin'] == true;
           final isActiveStaff = claims['medlifeRole'] == 'staff' &&
               claims['medlifeStaffActive'] == true;
@@ -140,6 +153,19 @@ class AuthGate extends StatelessWidget {
       );
     },
   );
+}
+
+Map<String, dynamic> _decodeIdTokenClaims(String token) {
+  final parts = token.split('.');
+  if (parts.length != 3) {
+    throw const FormatException('The ID token is not a three-part JWT.');
+  }
+  final payloadBytes = base64Url.decode(base64Url.normalize(parts[1]));
+  final decoded = jsonDecode(utf8.decode(payloadBytes));
+  if (decoded is! Map<String, dynamic>) {
+    throw const FormatException('The ID token payload is not a JSON object.');
+  }
+  return decoded;
 }
 
 class _AccessDenied extends StatelessWidget {
