@@ -522,7 +522,33 @@ class _MetricCard extends StatelessWidget {
       const SizedBox(height: 5),
       StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
         stream: FirebaseFirestore.instance.collection(collection).snapshots(),
-        builder: (context, snapshot) => Text(snapshot.hasError ? '—' : snapshot.hasData ? snapshot.data!.size.toString() : '…', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
+        builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return Text('—', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800));
+          }
+          if (!snapshot.hasData) {
+            return Text('…', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800));
+          }
+          var count = snapshot.data!.size;
+          if (collection == 'users') {
+            count = snapshot.data!.docs.where((document) {
+              final data = document.data();
+              final role = (data['role'] ?? '').toString().toLowerCase();
+              final medlifeRole = (data['medlifeRole'] ?? '').toString().toLowerCase();
+              return role != 'admin' &&
+                  role != 'super_admin' &&
+                  medlifeRole != 'admin' &&
+                  medlifeRole != 'super_admin' &&
+                  medlifeRole != 'staff' &&
+                  data['medlifeSuperAdmin'] != true &&
+                  data['isAdmin'] != true;
+            }).length;
+          }
+          return Text(
+            count.toString(),
+            style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
+          );
+        },
       ),
     ])),
   ])));
@@ -701,7 +727,7 @@ class _RecentOrdersCard extends StatelessWidget {
         if (snapshot.data!.docs.isEmpty) return const Text('No orders found.');
         return Column(children: snapshot.data!.docs.map((doc) {
           final data = doc.data();
-          return ListTile(contentPadding: EdgeInsets.zero, leading: const CircleAvatar(child: Icon(Icons.receipt_long)), title: Text('#${doc.id}', maxLines: 1), subtitle: Text('${data['status'] ?? 'Unknown'} • EGP ${data['total'] ?? '—'}'), trailing: const Icon(Icons.chevron_right));
+          return ListTile(contentPadding: EdgeInsets.zero, leading: const CircleAvatar(child: Icon(Icons.receipt_long)), title: Text((data['orderNumber'] ?? '#${doc.id}').toString(), maxLines: 1), subtitle: Text('${data['status'] ?? 'Unknown'} • EGP ${data['total'] ?? '—'}'), trailing: const Icon(Icons.chevron_right));
         }).toList());
       },
     ),
