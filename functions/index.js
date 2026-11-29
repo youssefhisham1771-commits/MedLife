@@ -420,6 +420,7 @@ exports.createCustomerOrder = onCall(async (request) => {
   }
 
   const parsedItems = [];
+  const requestedStock = new Map();
   for (const item of rawItems) {
     const productId = typeof item?.productId === "string" ? item.productId.trim() : "";
     const size = typeof item?.size === "string" ? item.size.trim() : "";
@@ -429,6 +430,8 @@ exports.createCustomerOrder = onCall(async (request) => {
       throw new HttpsError("invalid-argument", "A cart item is invalid. Remove and re-add older cart items.");
     }
     parsedItems.push({ productId, size, quantity });
+    const stockKey = productId + "::" + size;
+    requestedStock.set(stockKey, (requestedStock.get(stockKey) || 0) + quantity);
   }
 
   const db = admin.firestore();
@@ -449,10 +452,11 @@ exports.createCustomerOrder = onCall(async (request) => {
     const sizes = Array.isArray(data.sizes) ? data.sizes : [];
     const stockBySize = data.stockBySize && typeof data.stockBySize === "object"
       ? data.stockBySize : null;
+    const combinedQuantity = requestedStock.get(item.productId + "::" + item.size) || item.quantity;
     if (typeof price !== "number" || !Number.isFinite(price) || price < 0 ||
         !sizes.includes(item.size) || !stockBySize ||
         typeof stockBySize[item.size] !== "number" ||
-        !Number.isInteger(stockBySize[item.size]) || stockBySize[item.size] < item.quantity) {
+        !Number.isInteger(stockBySize[item.size]) || stockBySize[item.size] < combinedQuantity) {
       throw new HttpsError("failed-precondition", "A selected size is unavailable or has insufficient stock.");
     }
     subtotal += price * item.quantity;
@@ -552,6 +556,14 @@ exports.setMedLifeOrderStatus = onCall(async (request) => {
     if (oldStatus === targetStatus) return;
     if (oldStatus === "delivered" || oldStatus === "cancelled") {
       throw new HttpsError("failed-precondition", "This order is already closed.");
+    }
+    const allowedTransitions = {
+      pending: ["processing", "cancelled"],
+      processing: ["shipped", "delivered", "cancelled"],
+      shipped: ["delivered", "cancelled"],
+    };
+    if (!(allowedTransitions[oldStatus] || []).includes(targetStatus)) {
+      throw new HttpsError("failed-precondition", "Invalid order status transition.");
     }
 
     const items = Array.isArray(order.items) ? order.items : [];
