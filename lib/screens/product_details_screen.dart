@@ -852,10 +852,8 @@ Container(
                           var index =
                               widget.cart.indexWhere(
                             (i) =>
-                                i['name'] ==
-                                    product['name'] &&
-                                i['size'] ==
-                                    selectedSize,
+                                i['productId'] == product.id &&
+                                i['size'] == selectedSize,
                           );
 
                           if (index != -1) {
@@ -867,9 +865,9 @@ Container(
                                     quantity;
                           } else {
                             widget.cart.add({
+                              "productId": product.id,
                               "name": data['name'],
-                              "price":
-                                  data['price'],
+                              "price": data['price'],
                               "image": images
                                       .isNotEmpty
                                   ? images[0]
@@ -902,10 +900,8 @@ Container(
                             var existing =
                                 await cartRef
                                     .where(
-                                      "name",
-                                      isEqualTo:
-                                          product[
-                                              'name'],
+                                      "productId",
+                                      isEqualTo: product.id,
                                     )
                                     .where(
                                       "size",
@@ -936,8 +932,8 @@ Container(
 
                               await cartRef
                                   .add({
-                                "name":
-                                    data['name'],
+                                "productId": product.id,
+                                "name": data['name'],
 
                                 "price":
                                     data['price'],
