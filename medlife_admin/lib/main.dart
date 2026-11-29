@@ -531,6 +531,12 @@ class _MetricCard extends StatelessWidget {
 class _SalesCard extends StatelessWidget {
   const _SalesCard();
 
+  String _compactMoney(double value) {
+    if (value >= 1000000) return 'EGP ${(value / 1000000).toStringAsFixed(1)}m';
+    if (value >= 1000) return 'EGP ${(value / 1000).toStringAsFixed(1)}k';
+    return 'EGP ${value.toStringAsFixed(0)}';
+  }
+
   @override
   Widget build(BuildContext context) => Card(
     child: Padding(
@@ -539,21 +545,138 @@ class _SalesCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Revenue Analytics',
+            'Order Value • Last 6 Months',
             style: Theme.of(context).textTheme.titleLarge?.copyWith(
               fontWeight: FontWeight.w800,
             ),
           ),
+          const SizedBox(height: 8),
+          const Text(
+            'Live order totals, excluding cancelled orders',
+            style: TextStyle(color: Colors.grey, fontSize: 12),
+          ),
           const SizedBox(height: 18),
-          const SizedBox(
-            height: 210,
-            child: Center(
-              child: Text(
-                'Revenue analytics will be available after verified order totals and timestamps are connected.',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: Colors.grey),
-              ),
-            ),
+          StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+            stream: FirebaseFirestore.instance.collection('orders').snapshots(),
+            builder: (context, snapshot) {
+              if (snapshot.hasError) {
+                return const SizedBox(
+                  height: 190,
+                  child: Center(child: Text('Unable to load order analytics.')),
+                );
+              }
+              if (!snapshot.hasData) {
+                return const SizedBox(
+                  height: 190,
+                  child: Center(child: CircularProgressIndicator()),
+                );
+              }
+
+              final now = DateTime.now();
+              final firstMonth = DateTime(now.year, now.month - 5, 1);
+              final totals = List<double>.filled(6, 0);
+              var periodTotal = 0.0;
+              var orderCount = 0;
+
+              for (final doc in snapshot.data!.docs) {
+                final data = doc.data();
+                if ((data['status'] ?? 'pending').toString().toLowerCase() == 'cancelled') {
+                  continue;
+                }
+                final rawDate = data['orderedAt'];
+                final date = rawDate is Timestamp
+                    ? rawDate.toDate()
+                    : rawDate is DateTime ? rawDate : null;
+                if (date == null) continue;
+                final index = (date.year - firstMonth.year) * 12 +
+                    date.month - firstMonth.month;
+                if (index < 0 || index >= totals.length) continue;
+                final rawTotal = data['total'];
+                final total = rawTotal is num
+                    ? rawTotal.toDouble()
+                    : double.tryParse(rawTotal?.toString() ?? '') ?? 0;
+                totals[index] += total;
+                periodTotal += total;
+                orderCount++;
+              }
+
+              final maximum = totals.fold<double>(
+                0,
+                (largest, value) => value > largest ? value : largest,
+              );
+              const monthNames = [
+                'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+                'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+              ];
+
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _compactMoney(periodTotal),
+                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  Text(
+                    '$orderCount non-cancelled orders',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: Colors.grey,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    height: 142,
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: List.generate(6, (index) {
+                        final month = DateTime(
+                          firstMonth.year,
+                          firstMonth.month + index,
+                        );
+                        final value = totals[index];
+                        final barHeight = maximum <= 0
+                            ? 4.0
+                            : (value / maximum * 104).clamp(4.0, 104.0);
+                        return Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 5),
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.end,
+                              children: [
+                                Text(
+                                  _compactMoney(value),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 9, color: Colors.grey),
+                                ),
+                                const SizedBox(height: 6),
+                                Container(
+                                  height: barHeight,
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF1769E0).withValues(
+                                      alpha: value == 0 ? .12 : .85,
+                                    ),
+                                    borderRadius: const BorderRadius.vertical(
+                                      top: Radius.circular(7),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 7),
+                                Text(
+                                  monthNames[month.month - 1],
+                                  style: const TextStyle(fontSize: 10),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      }),
+                    ),
+                  ),
+                ],
+              );
+            },
           ),
         ],
       ),
