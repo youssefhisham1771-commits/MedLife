@@ -1436,24 +1436,192 @@ class _InventoryEditorDialogState extends State<_InventoryEditorDialog> {
       );
 }
 
-class BannersAdminPage extends StatelessWidget {
+class BannersAdminPage extends StatefulWidget {
   const BannersAdminPage({super.key});
+
   @override
-  Widget build(BuildContext context) => _PageFrame(title: 'Marketing • Banners', subtitle: 'Review existing promotional banners. Campaign publishing will be added after its data contract is verified.', child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(stream: _db.collection('banners').snapshots(), builder: (context, snap) {
-    if (snap.hasError) return const Center(child: Text('Could not load banners.'));
-    if (!snap.hasData) return const Center(child: CircularProgressIndicator());
-    if (snap.data!.docs.isEmpty) return const Center(child: Text('No banners found.'));
-    return ListView(
-      padding: const EdgeInsets.all(24),
-      children: snap.data!.docs.map((d) => Card(
-        child: ListTile(
-          leading: const Icon(Icons.image_outlined),
-          title: Text((d.data()['title'] ?? d.data()['name'] ?? 'Banner').toString()),
-          subtitle: Text(d.id),
-        ),
-      )).toList(),
+  State<BannersAdminPage> createState() => _BannersAdminPageState();
+}
+
+class _BannersAdminPageState extends State<BannersAdminPage> {
+  Future<void> _editBanner([
+    QueryDocumentSnapshot<Map<String, dynamic>>? document,
+  ]) async {
+    final controller = TextEditingController(
+      text: (document?.data()['image'] ?? '').toString(),
     );
-  }));
+    var saving = false;
+    final saved = await showDialog<bool>(
+      context: context,
+      barrierDismissible: !saving,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: Text(document == null ? 'Add storefront banner' : 'Edit banner image'),
+          content: SizedBox(
+            width: 520,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Use a public HTTPS image URL. The storefront reads the image field from the banners collection.',
+                  style: TextStyle(color: Colors.grey, fontSize: 12),
+                ),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: controller,
+                  keyboardType: TextInputType.url,
+                  decoration: const InputDecoration(
+                    labelText: 'Banner image URL',
+                    hintText: 'https://…',
+                    prefixIcon: Icon(Icons.link),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                if (controller.text.trim().startsWith('http'))
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: Image.network(
+                      controller.text.trim(),
+                      height: 150,
+                      width: double.infinity,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, __, ___) => const SizedBox(
+                        height: 90,
+                        child: Center(child: Text('Image preview unavailable')),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: saving ? null : () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: saving
+                  ? null
+                  : () async {
+                      final value = controller.text.trim();
+                      final uri = Uri.tryParse(value);
+                      if (uri == null ||
+                          uri.host.isEmpty ||
+                          (uri.scheme != 'https' && uri.scheme != 'http')) {
+                        _message(dialogContext, 'Enter a valid HTTP or HTTPS image URL.');
+                        return;
+                      }
+                      setDialogState(() => saving = true);
+                      try {
+                        if (document == null) {
+                          await _db.collection('banners').add({'image': value});
+                        } else {
+                          await document.reference.update({'image': value});
+                        }
+                        if (dialogContext.mounted) Navigator.pop(dialogContext, true);
+                      } catch (error) {
+                        if (dialogContext.mounted) {
+                          _message(dialogContext, 'Could not save banner: $error');
+                          setDialogState(() => saving = false);
+                        }
+                      }
+                    },
+              child: saving
+                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Text('Save banner'),
+            ),
+          ],
+        ),
+      ),
+    );
+    controller.dispose();
+    if (saved == true && mounted) {
+      _message(context, document == null ? 'Banner added.' : 'Banner updated.');
+    }
+  }
+
+  Future<void> _deleteBanner(
+    QueryDocumentSnapshot<Map<String, dynamic>> document,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete banner?'),
+        content: const Text('This removes the banner from the storefront.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('Delete')),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await document.reference.delete();
+      if (mounted) _message(context, 'Banner deleted.');
+    } catch (error) {
+      if (mounted) _message(context, 'Could not delete banner: $error');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => _PageFrame(
+    title: 'Marketing • Banners',
+    subtitle: 'Publish and maintain the promotional images displayed in the MedLife storefront.',
+    action: FilledButton.icon(
+      onPressed: () => _editBanner(),
+      icon: const Icon(Icons.add_photo_alternate_outlined),
+      label: const Text('Add banner'),
+    ),
+    child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      stream: _db.collection('banners').snapshots(),
+      builder: (context, snapshot) {
+        if (snapshot.hasError) return const Center(child: Text('Could not load banners. Check marketing permissions.'));
+        if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
+        final documents = snapshot.data!.docs;
+        if (documents.isEmpty) return const Center(child: Text('No banners yet. Add the first storefront banner.'));
+        return ListView.separated(
+          padding: const EdgeInsets.all(24),
+          itemCount: documents.length,
+          separatorBuilder: (_, __) => const SizedBox(height: 10),
+          itemBuilder: (context, index) {
+            final document = documents[index];
+            final image = (document.data()['image'] ?? '').toString();
+            return Card(
+              child: ListTile(
+                contentPadding: const EdgeInsets.all(12),
+                leading: ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: image.startsWith('http')
+                      ? Image.network(
+                          image,
+                          width: 104,
+                          height: 64,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => const SizedBox(
+                            width: 104,
+                            height: 64,
+                            child: Icon(Icons.broken_image_outlined),
+                          ),
+                        )
+                      : const SizedBox(width: 104, height: 64, child: Icon(Icons.image_outlined)),
+                ),
+                title: Text('Banner ${index + 1}'),
+                subtitle: Text(image.isEmpty ? 'No image URL' : image, maxLines: 2, overflow: TextOverflow.ellipsis),
+                trailing: Wrap(
+                  spacing: 0,
+                  children: [
+                    IconButton(tooltip: 'Edit banner', onPressed: () => _editBanner(document), icon: const Icon(Icons.edit_outlined)),
+                    IconButton(tooltip: 'Delete banner', onPressed: () => _deleteBanner(document), icon: const Icon(Icons.delete_outline)),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    ),
+  );
 }
 
 class AnalyticsAdminPage extends StatelessWidget {
@@ -2373,10 +2541,178 @@ class AssistantAdminPage extends StatelessWidget {
   ]));
 }
 
-class SettingsAdminPage extends StatelessWidget {
+class SettingsAdminPage extends StatefulWidget {
   const SettingsAdminPage({super.key});
+
   @override
-  Widget build(BuildContext context) => const _PageFrame(title: 'System Settings', subtitle: 'Configuration changes will be enabled after settings ownership and storefront contracts are confirmed.', child: Center(child: Text('No system settings are modified in this milestone.')));
+  State<SettingsAdminPage> createState() => _SettingsAdminPageState();
+}
+
+class _SettingsAdminPageState extends State<SettingsAdminPage> {
+  static const governorates = [
+    'القاهرة', 'الجيزة', 'الإسكندرية', 'الدقهلية', 'البحر الأحمر',
+    'البحيرة', 'الفيوم', 'الغربية', 'الإسماعيلية', 'المنوفية',
+    'المنيا', 'القليوبية', 'الوادي الجديد', 'السويس', 'أسوان',
+    'أسيوط', 'بني سويف', 'بورسعيد', 'دمياط', 'الشرقية',
+    'جنوب سيناء', 'كفر الشيخ', 'مطروح', 'الأقصر', 'قنا',
+    'شمال سيناء', 'سوهاج',
+  ];
+
+  Future<void> _editDeliveryFee({
+    String? initialGovernorate,
+    double? initialFee,
+  }) async {
+    var selectedGovernorate = initialGovernorate ?? governorates.first;
+    final feeController = TextEditingController(
+      text: initialFee?.toStringAsFixed(2) ?? '',
+    );
+    var saving = false;
+    final saved = await showDialog<bool>(
+      context: context,
+      barrierDismissible: !saving,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: Text(initialGovernorate == null ? 'Configure delivery fee' : 'Update delivery fee'),
+          content: SizedBox(
+            width: 440,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                DropdownButtonFormField<String>(
+                  initialValue: selectedGovernorate,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Governorate',
+                    prefixIcon: Icon(Icons.location_on_outlined),
+                  ),
+                  items: governorates.map((name) => DropdownMenuItem(
+                    value: name,
+                    child: Text(name),
+                  )).toList(),
+                  onChanged: initialGovernorate != null
+                      ? null
+                      : (value) => setDialogState(() {
+                          if (value != null) selectedGovernorate = value;
+                        }),
+                ),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: feeController,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'Delivery fee',
+                    suffixText: 'EGP',
+                    prefixIcon: Icon(Icons.payments_outlined),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'Enter 0 for free delivery. Unconfigured governorates currently default to EGP 0 in checkout.',
+                  style: TextStyle(color: Colors.grey, fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: saving ? null : () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: saving
+                  ? null
+                  : () async {
+                      final fee = double.tryParse(
+                        feeController.text.trim().replaceAll(',', '.'),
+                      );
+                      if (fee == null || !fee.isFinite || fee < 0) {
+                        _message(dialogContext, 'Enter a valid non-negative delivery fee.');
+                        return;
+                      }
+                      setDialogState(() => saving = true);
+                      try {
+                        await _db.collection('deliveryFees').doc(selectedGovernorate).set({
+                          'governorate': selectedGovernorate,
+                          'fee': fee,
+                          'updatedAt': FieldValue.serverTimestamp(),
+                        }, SetOptions(merge: true));
+                        if (dialogContext.mounted) Navigator.pop(dialogContext, true);
+                      } catch (error) {
+                        if (dialogContext.mounted) {
+                          _message(dialogContext, 'Could not save delivery fee: $error');
+                          setDialogState(() => saving = false);
+                        }
+                      }
+                    },
+              child: saving
+                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Text('Save fee'),
+            ),
+          ],
+        ),
+      ),
+    );
+    feeController.dispose();
+    if (saved == true && mounted) _message(context, 'Delivery fee saved.');
+  }
+
+  @override
+  Widget build(BuildContext context) => _PageFrame(
+    title: 'System Settings',
+    subtitle: 'Manage delivery fees used by the existing MedLife checkout.',
+    action: FilledButton.icon(
+      onPressed: () => _editDeliveryFee(),
+      icon: const Icon(Icons.add),
+      label: const Text('Configure governorate'),
+    ),
+    child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      stream: _db.collection('deliveryFees').snapshots(),
+      builder: (context, snapshot) {
+        if (snapshot.hasError) return const Center(child: Text('Could not load delivery fees. Check settings permissions.'));
+        if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
+        final fees = {
+          for (final document in snapshot.data!.docs)
+            document.id: document.data(),
+        };
+        return ListView.separated(
+          padding: const EdgeInsets.all(24),
+          itemCount: governorates.length,
+          separatorBuilder: (_, __) => const SizedBox(height: 8),
+          itemBuilder: (context, index) {
+            final name = governorates[index];
+            final data = fees[name];
+            final fee = data?['fee'];
+            final configured = fee is num;
+            return Card(
+              child: ListTile(
+                leading: const CircleAvatar(child: Icon(Icons.local_shipping_outlined)),
+                title: Text(name, style: const TextStyle(fontWeight: FontWeight.w700)),
+                subtitle: Text(configured ? 'Configured delivery fee' : 'Not configured • checkout defaults to EGP 0'),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      configured ? _money(fee) : '—',
+                      style: const TextStyle(fontWeight: FontWeight.w800),
+                    ),
+                    const SizedBox(width: 8),
+                    IconButton(
+                      tooltip: configured ? 'Edit fee' : 'Set fee',
+                      onPressed: () => _editDeliveryFee(
+                        initialGovernorate: name,
+                        initialFee: configured ? (fee as num).toDouble() : null,
+                      ),
+                      icon: const Icon(Icons.edit_outlined),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    ),
+  );
 }
 class ActivityAdminPage extends StatelessWidget {
   const ActivityAdminPage({super.key});
